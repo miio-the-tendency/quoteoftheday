@@ -1,7 +1,10 @@
 import os
 import datetime
 import logging
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 from google import genai
+from google.genai.errors import ClientError
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
@@ -11,8 +14,23 @@ logging.basicConfig(
     level=logging.INFO
 )
 
-# Initialize Gemini Client (uses GEMINI_API_KEY environment variable)
+# Initialize Gemini Client
 gemini_client = genai.Client()
+
+# Dummy HTTP server to satisfy Render health check requirements
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is alive!")
+
+    def log_message(self, format, *args):
+        return  # Silence HTTP logs
+
+def run_health_check_server():
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    server.serve_forever()
 
 def fetch_gemini_quote() -> str:
     """Calls Gemini API to generate an inspirational quote in English and Burmese."""
@@ -29,13 +47,12 @@ def fetch_gemini_quote() -> str:
     
     try:
         response = gemini_client.models.generate_content(
-            model="gemini-1.5-flash",  # <--- Change model to gemini-1.5-flash
+            model="gemini-2.5-flash",
             contents=prompt,
         )
         return response.text
     except Exception as e:
         logging.error(f"Gemini API Error: {e}")
-        # Fallback response if API fails
         return (
             "🌟 **Quote of the Day** 🌟\n\n"
             "🇬🇧 **English:**\nIn the middle of every difficulty lies opportunity. — Albert Einstein\n\n"
@@ -47,12 +64,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     job_name = f"daily_quote_{chat_id}"
     
-    # Remove previous scheduled job if exists
     current_jobs = context.job_queue.get_jobs_by_name(job_name)
     for job in current_jobs:
         job.schedule_removal()
 
-    # Schedule daily delivery at 08:00 AM UTC (adjust time as needed)
+    # Schedule daily delivery at 08:00 AM UTC
     target_time = datetime.time(hour=8, minute=0, second=0)
     context.job_queue.run_daily(
         send_daily_quote,
@@ -105,13 +121,16 @@ def main():
     if not bot_token:
         raise ValueError("Please set the TELEGRAM_BOT_TOKEN environment variable.")
 
+    # Start health check server in background
+    threading.Thread(target=run_health_check_server, daemon=True).start()
+
     app = Application.builder().token(bot_token).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("quote", manual_quote))
     app.add_handler(CommandHandler("stop", stop))
 
-    print("Bot with Gemini integration is running...")
+    print("Bot with Gemini integration is running on Render...")
     app.run_polling()
 
 if __name__ == "__main__":
